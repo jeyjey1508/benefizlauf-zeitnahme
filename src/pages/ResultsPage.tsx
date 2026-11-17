@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
-import { DatabaseBackup, FileSpreadsheet, Printer, Trophy } from 'lucide-react';
-import { useAppState } from '../lib/store';
+import { DatabaseBackup, FileSpreadsheet, Info, Printer, Trophy } from 'lucide-react';
+import { roleOf, useAppState } from '../lib/store';
 import { FIELDS, fieldLabel, fullName } from '../lib/fields';
 import { formatDuration, fileStamp } from '../lib/time';
 import { computeResults, computeTeams, resultsCsv, teamsCsv, STATUS_LABEL, type ResultRow } from '../lib/results';
@@ -67,6 +67,19 @@ export function ResultsPage() {
           </button>
         </div>
       </div>
+
+      {roleOf(s) !== 'single' && (
+        <div className="banner banner-warn no-print" style={{ marginBottom: 16 }}>
+          <Info />
+          <div className="banner-body">
+            <div className="banner-title">Zwei-Handy-Betrieb</div>
+            <div>
+              Dieses Gerät hat nur {roleOf(s) === 'zeit' ? 'die Zielzeiten' : 'die Startnummern'}. Die Ergebnisse berechnet
+              die Web-App des Veranstalters, nachdem beide Handys hochgeladen haben. Die Liste hier ist nicht aussagekräftig.
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="chips no-print" role="tablist" style={{ marginBottom: 16 }}>
         {FIELDS.map((f) => (

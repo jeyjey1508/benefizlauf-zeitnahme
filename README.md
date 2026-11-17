@@ -44,6 +44,19 @@ Lauf/Läufe wählen (oder die IDs von Hand eintragen).
 - Das Passwort wird nicht gespeichert, nur das Session-Token (eigener Speicher, nicht im JSON-Backup).
 - Der Server muss Anfragen von der Adresse der App erlauben (CORS inkl. `Authorization`-Header).
 
+### Zwei-Handy-Betrieb
+
+**Einstellungen → Dieses Gerät → Aufgabe im Ziel**:
+
+- **Ein Gerät** (Standard): Scannen = Zielzeit, wie bisher.
+- **Zeitnahme**: großer „Ziel“-Button – für jeden Läufer beim Überqueren der Ziellinie einmal tippen (auch Leertaste/Enter
+  bzw. Bluetooth-Auslöser). Lädt nur `finish-times` hoch.
+- **QR-Scan**: Karten danach **genau in der Reihenfolge des Zieleinlaufs** scannen. Startzeit und Teilnehmerliste sind
+  nicht nötig; unbekannte Nummern werden trotzdem gespeichert, doppelte nicht. Lädt nur `finish-scans` hoch.
+
+Der Server legt Zeiten und Scans über die Reihenfolge zusammen und berechnet die Ergebnisse. Beide Handys zeigen einen
+Zähler („Im Ziel“ / „Gescannt“) – die Zahlen müssen übereinstimmen. Fehltipps sofort zurücknehmen.
+
 ## Entwicklung
 
 ```bash

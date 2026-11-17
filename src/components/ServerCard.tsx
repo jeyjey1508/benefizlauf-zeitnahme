@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { CloudDownload, CloudUpload, LogIn, LogOut, RefreshCw, Server } from 'lucide-react';
 import { labelOf, type ApiRecord } from '../lib/api';
-import { setStartTime, useAppState } from '../lib/store';
+import { roleOf, setStartTime, useAppState } from '../lib/store';
 import {
   fetchStartTime,
   isLoggedIn,
@@ -47,7 +47,9 @@ export function ServerCard() {
   useEffect(() => setEventIdInput(srv.eventId ? String(srv.eventId) : ''), [srv.eventId]);
   useEffect(() => setRunIdsInput(srv.runs.map((r) => r.id).join(', ')), [srv.runs]);
 
-  const counts = syncCounts(s.scans, s.deviceId, srv.eventId);
+  const counts = syncCounts(s, srv.eventId);
+  const role = roleOf(s);
+  const what = role === 'zeit' ? 'Zeitstempel' : role === 'scan' ? 'Scans' : 'Zielzeiten';
   const start = s.settings.startTime;
 
   async function run<T>(label: string, fn: () => Promise<T>): Promise<T | undefined> {
@@ -144,7 +146,7 @@ export function ServerCard() {
 
   async function upload(mode: 'pending' | 'all') {
     const r = await run('upload', () => uploadScans(mode));
-    if (r) toast(r.sent ? `${r.sent} Zielzeiten hochgeladen.` : 'Nichts hochzuladen.');
+    if (r) toast(r.sent ? `${r.sent} ${what} hochgeladen.` : 'Nichts hochzuladen.');
   }
 
   const startState = !start
@@ -157,7 +159,7 @@ export function ServerCard() {
 
   const report = srv.lastUpload;
   const activeNumbers = new Set(
-    s.scans.filter((sc) => !sc.deleted && sc.api?.event === srv.eventId).map((sc) => sc.api!.number),
+    [...s.scans, ...s.times].filter((e) => !e.deleted && e.api?.event === srv.eventId).map((e) => e.api!.number),
   );
   const openWarnings = Object.values(srv.warnings ?? {}).filter((w) => activeNumbers.has(w.number));
   const unknownBibs = [...new Set(openWarnings.filter((w) => w.code === 'unknown_bib').map((w) => w.raw_value ?? '?'))];
@@ -370,7 +372,10 @@ export function ServerCard() {
 
           {/* Zielzeiten */}
           <div className="row" style={{ justifyContent: 'space-between' }}>
-            <span style={{ fontWeight: 700 }}>Zielzeiten</span>
+            <span style={{ fontWeight: 700 }}>
+              {what}
+              {role !== 'single' && <span className="muted"> · {role === 'zeit' ? 'Zeitnahme-Handy' : 'QR-Scan-Handy'}</span>}
+            </span>
             {counts.pending ? (
               <span className="badge badge-warn">{counts.pending} offen</span>
             ) : (
@@ -422,7 +427,9 @@ export function ServerCard() {
             </p>
           )}
           <p className="hint">
-            Übertragen werden nur Zielzeiten, die auf diesem Gerät gescannt wurden.
+            Übertragen werden nur {what}, die auf diesem Gerät erfasst wurden.
+            {role === 'zeit' && ' Die Startnummern kommen vom QR-Scan-Handy.'}
+            {role === 'scan' && ' Die Zeiten kommen vom Zeitnahme-Handy.'}
             {counts.local > 0 && ' Korrekturen von Hand und Zeiten anderer Geräte bitte in der Web-App eintragen.'} Lokal
             löschen entfernt nichts auf dem Server; zurückgenommene Scans werden dort deaktiviert.
           </p>

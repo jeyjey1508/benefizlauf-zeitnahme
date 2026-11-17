@@ -1,16 +1,18 @@
 // Anbindung an den Server des Veranstalters: Login, Event/Run-Auswahl, Startzeit und Upload der Zielzeiten.
 //
-// Die API kennt zwei Streams (Zeiten und Scans) und ordnet sie über die Reihenfolge einander zu. Diese App erfasst
-// beides mit einem Gerät in einem Schritt: Jeder Scan wird als Zeit-Eintrag UND als Scan-Eintrag mit derselben
-// laufenden Nummer hochgeladen. Damit stimmt die Reihenfolge immer überein.
+// Die API kennt zwei Streams (Zeiten und Scans) und ordnet sie über die Reihenfolge einander zu.
+// - Ein-Gerät-Betrieb: Jeder Scan geht als Zeit-Eintrag UND als Scan-Eintrag mit derselben laufenden Nummer raus.
+//   Damit stimmt die Reihenfolge immer überein.
+// - Zwei-Handy-Betrieb: Das Zeitnahme-Handy sendet nur Zeiten, das QR-Scan-Handy nur Scans. Der Server ordnet
+//   beides über die Reihenfolge zu – die Scans müssen also in der Reihenfolge des Zieleinlaufs erfolgen.
 //
 // Login-Daten liegen in einem eigenen Speicher (nicht im JSON-Backup). Das Passwort wird nie gespeichert.
 
 import { useSyncExternalStore } from 'react';
 import { ApiError, api, fromApiTime, labelOf, normalizeBaseUrl, runsOf, toApiTime } from './api';
 import type { ApiRecord, FinishScan, FinishTime, UploadWarning } from './api';
-import { getState, setState } from './store';
-import type { Scan } from './types';
+import { getState, roleOf, setState } from './store';
+import type { AppState, Scan, TimeEntry } from './types';
 
 const KEY = 'benefizlauf-zeitnahme.server.v1';
 const BATCH = 200;
@@ -122,31 +124,45 @@ async function guard<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const desired = (sc: Scan) => (sc.deleted ? 'disabled' : 'active');
+/** Ein Eintrag, der hochgeladen wird: Scan (mit Startnummer) oder Zeitstempel des Zeitnahme-Handys */
+type Entry = Scan | TimeEntry;
+type Stream = 'scans' | 'times';
 
-/** Nur auf diesem Gerät erfasste Zielzeiten. Korrekturen passieren in der Web-App des Veranstalters. */
-const uploadable = (sc: Scan, deviceId: string) => sc.device === deviceId && sc.source !== 'korrektur';
+const desired = (e: Entry) => (e.deleted ? 'disabled' : 'active');
+const isScan = (e: Entry): e is Scan => 'bib' in e;
 
-export function needsUpload(sc: Scan, deviceId: string, eventId: number | null): boolean {
-  if (eventId === null || !uploadable(sc, deviceId)) return false;
-  if (sc.api?.event === eventId) return sc.api.sent !== desired(sc);
-  return !sc.deleted;
+/**
+ * Was dieses Gerät hochlädt: Ein-Gerät-Betrieb → Scans in beide Streams, Zeitnahme-Handy → nur Zeiten,
+ * QR-Scan-Handy → nur Scans.
+ */
+function streamOf(st: AppState): Stream {
+  return roleOf(st) === 'zeit' ? 'times' : 'scans';
+}
+
+/** Nur auf diesem Gerät erfasste Einträge. Korrekturen passieren in der Web-App des Veranstalters. */
+const uploadable = (e: Entry, deviceId: string) => e.device === deviceId && (!isScan(e) || e.source !== 'korrektur');
+
+function needsUpload(e: Entry, deviceId: string, eventId: number | null): boolean {
+  if (eventId === null || !uploadable(e, deviceId)) return false;
+  if (e.api?.event === eventId) return e.api.sent !== desired(e);
+  return !e.deleted;
 }
 
 export interface SyncCounts {
   pending: number;
   synced: number;
-  /** Zielzeiten, die nicht automatisch übertragen werden (Korrekturen, andere Geräte) */
+  /** Einträge, die nicht automatisch übertragen werden (Korrekturen, andere Geräte) */
   local: number;
 }
 
-export function syncCounts(scans: Scan[], deviceId: string, eventId: number | null): SyncCounts {
+export function syncCounts(st: AppState, eventId: number | null): SyncCounts {
   const c: SyncCounts = { pending: 0, synced: 0, local: 0 };
-  for (const sc of scans) {
-    if (!uploadable(sc, deviceId)) {
-      if (!sc.deleted) c.local++;
-    } else if (needsUpload(sc, deviceId, eventId)) c.pending++;
-    else if (!sc.deleted && sc.api?.event === eventId) c.synced++;
+  const list: Entry[] = streamOf(st) === 'times' ? st.times : st.scans;
+  for (const e of list) {
+    if (!uploadable(e, st.deviceId)) {
+      if (!e.deleted) c.local++;
+    } else if (needsUpload(e, st.deviceId, eventId)) c.pending++;
+    else if (!e.deleted && e.api?.event === eventId) c.synced++;
   }
   return c;
 }
@@ -235,31 +251,48 @@ export async function fetchStartTime(): Promise<string | null> {
 
 /* ---------------- Zielzeiten hochladen ---------------- */
 
+const listOf = (st: AppState, stream: Stream): Entry[] => (stream === 'times' ? st.times : st.scans);
+
+function patchList(stream: Stream, fn: (e: Entry) => Entry) {
+  setState((st) =>
+    stream === 'times'
+      ? { ...st, times: st.times.map((e) => fn(e) as TimeEntry) }
+      : { ...st, scans: st.scans.map((e) => fn(e) as Scan) },
+  );
+}
+
 /** Laufende Nummern vergeben (in Reihenfolge der Zielzeit). Werden gespeichert, bevor etwas gesendet wird. */
-function assignNumbers(eventId: number) {
-  const { deviceId, scans } = getState();
-  const todo = scans
-    .filter((sc) => uploadable(sc, deviceId) && !sc.deleted && sc.api?.event !== eventId)
+function assignNumbers(eventId: number, stream: Stream) {
+  const st = getState();
+  const all = [...st.scans, ...st.times];
+  const todo = listOf(st, stream)
+    .filter((e) => uploadable(e, st.deviceId) && !e.deleted && e.api?.event !== eventId)
     .sort((a, b) => a.ts.localeCompare(b.ts));
   if (!todo.length) return;
 
-  const used = scans.filter((sc) => sc.api?.event === eventId).map((sc) => sc.api!.number);
+  // Ein Zähler je Event für alle Einträge dieses Geräts – Nummern wiederholen sich nie, auch nach Rollenwechsel
+  const used = all.filter((e) => e.api?.event === eventId).map((e) => e.api!.number);
   let next = Math.max(server.nextNumber[eventId] ?? 0, used.length ? Math.max(...used) + 1 : 0);
   const numbers = new Map<string, number>();
-  for (const sc of todo) numbers.set(sc.id, next++);
+  for (const e of todo) numbers.set(e.id, next++);
 
-  setState((st) => ({
-    ...st,
-    scans: st.scans.map((sc) => (numbers.has(sc.id) ? { ...sc, api: { event: eventId, number: numbers.get(sc.id)! } } : sc)),
-  }));
+  patchList(stream, (e) => (numbers.has(e.id) ? { ...e, api: { event: eventId, number: numbers.get(e.id)! } } : e));
   setServer((s) => ({ ...s, nextNumber: { ...s.nextNumber, [eventId]: next } }));
 }
 
 let uploadBusy = false;
 export const isUploading = () => uploadBusy;
 
+const timeRow = (e: Entry): FinishTime => ({ number: e.api!.number, time: toApiTime(e.ts), disabled: !!e.deleted });
+const scanRow = (e: Scan): FinishScan => ({
+  number: e.api!.number,
+  raw_value: e.bib,
+  scan_time: toApiTime(e.ts),
+  disabled: !!e.deleted,
+});
+
 /**
- * Zielzeiten hochladen. mode "pending": nur neue und geänderte, "all": alle dieses Geräts erneut.
+ * Messdaten hochladen. mode "pending": nur neue und geänderte, "all": alle dieses Geräts erneut.
  * Übermittelte Nummern ersetzen die Einträge auf dem Server, mehrfaches Senden ist also unschädlich.
  */
 export async function uploadScans(mode: 'pending' | 'all' = 'pending'): Promise<UploadReport> {
@@ -274,45 +307,45 @@ export async function uploadScans(mode: 'pending' | 'all' = 'pending'): Promise<
     // Ausstehende Startzeit zuerst – ohne sie kann der Server keine Laufzeiten berechnen
     await sendStartTime().catch(() => undefined);
 
-    assignNumbers(eventId);
-    const { deviceId, scans } = getState();
-    const batch = scans.filter(
-      (sc) =>
-        sc.api?.event === eventId &&
-        uploadable(sc, deviceId) &&
-        (mode === 'all' ? sc.api.sent !== undefined || !sc.deleted : needsUpload(sc, deviceId, eventId)),
+    const stream = streamOf(getState());
+    const role = roleOf(getState());
+    assignNumbers(eventId, stream);
+    const st = getState();
+    const batch = listOf(st, stream).filter(
+      (e) =>
+        e.api?.event === eventId &&
+        uploadable(e, st.deviceId) &&
+        (mode === 'all' ? e.api.sent !== undefined || !e.deleted : needsUpload(e, st.deviceId, eventId)),
     );
 
     for (let i = 0; i < batch.length; i += BATCH) {
       const part = batch.slice(i, i + BATCH);
-      const times: FinishTime[] = part.map((sc) => ({ number: sc.api!.number, time: toApiTime(sc.ts), disabled: !!sc.deleted }));
-      const scanRows: FinishScan[] = part.map((sc) => ({
-        number: sc.api!.number,
-        raw_value: sc.bib,
-        scan_time: toApiTime(sc.ts),
-        disabled: !!sc.deleted,
-      }));
+      const scans = part.filter(isScan);
+      const sendTimes = role !== 'scan';
+      const sendScans = role !== 'zeit';
 
-      const t = await guard(() => api.finishTimes(server.baseUrl, server.token!, eventId, times));
-      const s = await guard(() => api.finishScans(server.baseUrl, server.token!, eventId, scanRows));
-      const ok = new Set((t?.accepted_numbers ?? []).filter((n) => (s?.accepted_numbers ?? []).includes(n)));
-      report.warnings.push(...(t?.warnings ?? []), ...(s?.warnings ?? []));
+      const t = sendTimes ? await guard(() => api.finishTimes(server.baseUrl, server.token!, eventId, part.map(timeRow))) : null;
+      const s = sendScans ? await guard(() => api.finishScans(server.baseUrl, server.token!, eventId, scans.map(scanRow))) : null;
+      const accepted = (r: typeof t) => new Set(r?.accepted_numbers ?? []);
+      const tOk = accepted(t);
+      const sOk = accepted(s);
+      const ok = new Set(
+        part.map((e) => e.api!.number).filter((n) => (!sendTimes || tOk.has(n)) && (!sendScans || sOk.has(n))),
+      );
+      const fresh = [...(t?.warnings ?? []), ...(s?.warnings ?? [])];
+      report.warnings.push(...fresh);
 
       // Bestätigten Zustand merken (den Zustand, der gesendet wurde – nicht einen inzwischen geänderten)
-      const sentState = new Map(part.map((sc) => [sc.id, desired(sc)] as const));
-      setState((st) => ({
-        ...st,
-        scans: st.scans.map((sc) =>
-          sentState.has(sc.id) && sc.api && ok.has(sc.api.number) ? { ...sc, api: { ...sc.api, sent: sentState.get(sc.id) } } : sc,
-        ),
-      }));
+      const sentState = new Map(part.map((e) => [e.id, desired(e)] as const));
+      patchList(stream, (e) =>
+        sentState.has(e.id) && e.api && ok.has(e.api.number) ? { ...e, api: { ...e.api, sent: sentState.get(e.id) } } : e,
+      );
       report.sent += ok.size;
-      const fresh = [...(t?.warnings ?? []), ...(s?.warnings ?? [])];
-      setServer((st) => {
-        const warnings = { ...st.warnings };
+      setServer((sv) => {
+        const warnings = { ...sv.warnings };
         for (const n of ok) delete warnings[n];
         for (const w of fresh) warnings[w.number] = w;
-        return { ...st, warnings };
+        return { ...sv, warnings };
       });
     }
   } catch (e) {

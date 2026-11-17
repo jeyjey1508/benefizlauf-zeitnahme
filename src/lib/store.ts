@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { AppState, ManualStatus, Participant, Scan, ScanEvent, ScanSource, Settings } from './types';
+import type { AppState, DeviceRole, ManualStatus, Participant, Scan, ScanEvent, ScanSource, Settings, TimeEntry } from './types';
 import { fullName, fieldLabel, fieldOf, normalizeBib } from './fields';
 import { clockTime, elapsedSeconds, formatDuration } from './time';
 
@@ -18,6 +18,7 @@ function initialState(): AppState {
     settings: { eventName: 'Benefizlauf', startTime: null, deviceName: '' },
     participants: [],
     scans: [],
+    times: [],
     events: [],
     checklist: { scannerTested: false, dismissed: false },
   };
@@ -89,6 +90,31 @@ export function updateSettings(patch: Partial<Settings>) {
 
 export const setStartTime = (iso: string | null) => updateSettings({ startTime: iso });
 
+export const roleOf = (s: AppState = state): DeviceRole => s.settings.role ?? 'single';
+export const setRole = (role: DeviceRole) => updateSettings({ role });
+
+/** Zeitnahme-Handy: Zieleinlauf festhalten */
+export function addTime(now = Date.now()): TimeEntry {
+  const entry: TimeEntry = { id: uid(), ts: new Date(now).toISOString(), device: state.deviceId };
+  setState((s) => ({ ...s, times: [...s.times, entry] }));
+  return entry;
+}
+
+/** Zeitstempel zurücknehmen (bleibt als gelöscht markiert, damit er auf dem Server deaktiviert wird) */
+export function undoTime(id: string) {
+  setState((s) => ({ ...s, times: s.times.map((t) => (t.id === id ? { ...t, deleted: true } : t)) }));
+}
+
+/** Aktive Einträge in Reihenfolge, mit laufender Position (1, 2, 3 …) */
+export function positions<T extends { id: string; ts: string; deleted?: boolean }>(list: T[]): Map<string, number> {
+  const map = new Map<string, number>();
+  [...list]
+    .filter((x) => !x.deleted)
+    .sort((a, b) => a.ts.localeCompare(b.ts))
+    .forEach((x, i) => map.set(x.id, i + 1));
+  return map;
+}
+
 /** Erster gültiger (nicht gelöschter) Scan pro Startnummer */
 export function firstScans(scans: Scan[]): Map<string, Scan> {
   const map = new Map<string, Scan>();
@@ -123,26 +149,36 @@ export function registerScan(input: string, source: ScanSource, now = Date.now()
     return { event, ...extra };
   };
 
-  if (s.participants.length === 0)
+  // QR-Scan-Handy (Zwei-Handy-Betrieb): Die Zeit kommt vom Zeitnahme-Handy. Jeder Scan zählt für die Reihenfolge,
+  // deshalb werden auch unbekannte Nummern gespeichert und Startzeit/Teilnehmerliste sind nicht nötig.
+  const scanRole = roleOf(s) === 'scan';
+
+  if (s.participants.length === 0 && !scanRole)
     return fail(make('empty', 'Die Teilnehmerliste ist leer. Bitte zuerst Teilnehmer importieren.'));
 
   const bib = normalizeBib(raw);
   if (!bib) return fail(make('invalid', `"${raw}" ist keine gültige Startnummer.`));
 
   const start = s.settings.startTime;
-  if (!start) return fail(make('nostart', 'Die Startzeit ist noch nicht gesetzt. Bitte in den Einstellungen setzen.'));
+  if (!start && !scanRole)
+    return fail(make('nostart', 'Die Startzeit ist noch nicht gesetzt. Bitte in den Einstellungen setzen.'));
 
   const participant = s.participants.find((p) => p.bib === bib);
-  if (!participant) return fail(make('unknown', `Startnummer ${bib} steht nicht in der Teilnehmerliste.`));
+  if (!participant && !scanRole) return fail(make('unknown', `Startnummer ${bib} steht nicht in der Teilnehmerliste.`));
 
-  if (now < Date.parse(start))
+  if (start && now < Date.parse(start) && !scanRole)
     return fail(make('early', `Scan vor dem Start. Startzeit ist ${clockTime(start)} Uhr.`), { participant });
 
   const existing = firstScans(s.scans).get(bib);
   if (existing) {
-    const t = formatDuration(elapsedSeconds(start, Date.parse(existing.ts)));
+    const t = start ? ` (Zeit ${formatDuration(elapsedSeconds(start, Date.parse(existing.ts)))})` : '';
     return fail(
-      make('duplicate', `Bereits um ${clockTime(existing.ts)} Uhr erfasst (Zeit ${t}). Die erste Zeit bleibt gültig.`),
+      make(
+        'duplicate',
+        scanRole
+          ? `Bereits um ${clockTime(existing.ts)} Uhr gescannt. Nicht erneut gespeichert.`
+          : `Bereits um ${clockTime(existing.ts)} Uhr erfasst${t}. Die erste Zeit bleibt gültig.`,
+      ),
       { participant, firstScan: existing },
     );
   }
@@ -151,11 +187,15 @@ export function registerScan(input: string, source: ScanSource, now = Date.now()
     id: uid(),
     bib,
     ts: new Date(now).toISOString(),
-    elapsedSec: elapsedSeconds(start, now),
+    elapsedSec: start ? Math.max(0, elapsedSeconds(start, now)) : 0,
     device: s.deviceId,
     source,
   };
-  const event = make('ok', `${fullName(participant)} · ${fieldLabel(fieldOf(participant))}`, scan.id);
+  const event = participant
+    ? make('ok', `${fullName(participant)} · ${fieldLabel(fieldOf(participant))}`, scan.id)
+    : s.participants.length
+      ? make('saved_unknown', `Nr. ${bib} steht nicht in der Teilnehmerliste – trotzdem gespeichert.`, scan.id)
+      : make('ok', `Nr. ${bib} gespeichert.`, scan.id);
   setState((st) => ({
     ...st,
     scans: [...st.scans, scan],
@@ -225,7 +265,7 @@ export function importParticipants(list: Participant[], replace: boolean) {
 }
 
 export function clearScans() {
-  setState((s) => ({ ...s, scans: [], events: [] }));
+  setState((s) => ({ ...s, scans: [], times: [], events: [] }));
 }
 
 export function resetAll() {
