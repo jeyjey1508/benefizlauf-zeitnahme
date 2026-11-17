@@ -1,6 +1,6 @@
 import { ScanLine, Settings, Trophy, Users } from 'lucide-react';
 import type { ComponentType } from 'react';
-import { useAppState } from './lib/store';
+import { roleOf, useAppState } from './lib/store';
 import { navigate, useRoute, type Route } from './lib/hooks';
 import { clockTime } from './lib/time';
 import { ConfirmHost, ToastHost } from './components/ui';
@@ -45,12 +45,13 @@ export function App() {
           {navButtons}
         </nav>
         <button
-          className={`pill ${start ? 'pill-ok' : 'pill-warn'}`}
+          // Das QR-Scan-Handy braucht keine Startzeit – dort keine Warnung zeigen
+          className={`pill ${start || roleOf(s) === 'scan' ? 'pill-ok' : 'pill-warn'}`}
           onClick={() => navigate('einstellungen')}
           title="Startzeit"
         >
           <span className="dot" />
-          {start ? `Start ${clockTime(start)}` : 'Startzeit fehlt'}
+          {start ? `Start ${clockTime(start)}` : roleOf(s) === 'scan' ? 'QR-Scan' : 'Startzeit fehlt'}
         </button>
       </header>
 

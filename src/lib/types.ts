@@ -29,9 +29,30 @@ export interface Scan {
   source: ScanSource;
   /** Gelöschte Scans bleiben als Markierung erhalten, damit das Zusammenführen sie nicht zurückholt. */
   deleted?: boolean;
+  /** Server-Upload: Event, laufende Nummer (bleibt fest) und zuletzt bestätigter Zustand */
+  api?: ScanApiState;
 }
 
-export type ScanOutcome = 'ok' | 'duplicate' | 'unknown' | 'early' | 'nostart' | 'empty' | 'invalid';
+export interface ScanApiState {
+  event: number;
+  number: number;
+  sent?: 'active' | 'disabled';
+}
+
+export type ScanOutcome = 'ok' | 'saved_unknown' | 'duplicate' | 'unknown' | 'early' | 'nostart' | 'empty' | 'invalid';
+
+/** Aufgabe des Geräts im Ziel: ein Gerät für alles, oder zwei Handys (Zeitnahme + QR-Scan) wie in der Server-API */
+export type DeviceRole = 'single' | 'zeit' | 'scan';
+
+/** Zeitstempel vom Zeitnahme-Handy (ohne Startnummer – die liefert das Scan-Handy) */
+export interface TimeEntry {
+  id: string;
+  /** Zielzeitpunkt als ISO-Zeitstempel */
+  ts: string;
+  device: string;
+  deleted?: boolean;
+  api?: ScanApiState;
+}
 
 export interface ScanEvent {
   id: string;
@@ -46,6 +67,8 @@ export interface Settings {
   eventName: string;
   startTime: string | null;
   deviceName: string;
+  /** Fehlt bei älteren Daten → 'single' */
+  role?: DeviceRole;
 }
 
 export interface AppState {
@@ -54,6 +77,7 @@ export interface AppState {
   settings: Settings;
   participants: Participant[];
   scans: Scan[];
+  times: TimeEntry[];
   events: ScanEvent[];
   checklist: { scannerTested: boolean; dismissed: boolean };
 }

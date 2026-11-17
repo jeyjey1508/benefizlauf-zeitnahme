@@ -1,19 +1,28 @@
 import { useState } from 'react';
 import { Check, ChevronRight, X } from 'lucide-react';
-import { dismissChecklist, useAppState } from '../lib/store';
+import { dismissChecklist, roleOf, useAppState } from '../lib/store';
+import { isLoggedIn, useServer } from '../lib/sync';
 import { navigate } from '../lib/hooks';
 import { ScannerTestDialog } from './ScannerTestDialog';
 
 export function Checklist() {
   const s = useAppState();
+  const srv = useServer();
   const [testOpen, setTestOpen] = useState(false);
   if (s.checklist.dismissed) return null;
 
-  const items = [
-    { label: 'Teilnehmer importieren', done: s.participants.length > 0, action: () => navigate('teilnehmer') },
-    { label: 'Startzeit setzen', done: !!s.settings.startTime, action: () => navigate('einstellungen') },
-    { label: 'Scanner testen', done: s.checklist.scannerTested, action: () => setTestOpen(true) },
-  ];
+  const role = roleOf(s);
+  const participants = { label: 'Teilnehmer importieren', done: s.participants.length > 0, action: () => navigate('teilnehmer') };
+  const startTime = { label: 'Startzeit setzen', done: !!s.settings.startTime, action: () => navigate('einstellungen') };
+  const scanner = { label: 'Scanner testen', done: s.checklist.scannerTested, action: () => setTestOpen(true) };
+  // Im Zwei-Handy-Betrieb führt erst der Server Zeiten und Scans zusammen
+  const server = {
+    label: 'Am Server anmelden, Veranstaltung wählen',
+    done: isLoggedIn(srv) && srv.eventId !== null,
+    action: () => navigate('einstellungen'),
+  };
+  const items =
+    role === 'zeit' ? [server, startTime] : role === 'scan' ? [server, scanner] : [participants, startTime, scanner];
   const doneCount = items.filter((i) => i.done).length;
   const allDone = doneCount === items.length;
 

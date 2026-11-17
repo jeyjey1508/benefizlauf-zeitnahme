@@ -1,6 +1,17 @@
 import { useEffect, useState } from 'react';
 import { DatabaseBackup, Download, FileUp, QrCode as QrIcon, Smartphone, Timer, Trash2 } from 'lucide-react';
-import { clearScans, firstScans, hasSaveError, resetAll, setStartTime, updateSettings, useAppState } from '../lib/store';
+import {
+  clearScans,
+  firstScans,
+  hasSaveError,
+  resetAll,
+  roleOf,
+  setRole,
+  setStartTime,
+  updateSettings,
+  useAppState,
+} from '../lib/store';
+import type { DeviceRole } from '../lib/types';
 import { createBackup, mergeBackup, parseBackup, replaceWithBackup } from '../lib/backup';
 import { SAMPLE_CSV } from '../lib/csv';
 import { downloadFile, safeName } from '../lib/download';
@@ -9,6 +20,22 @@ import { clockTime, dateLabel, fileStamp, localToIso, toDateInput, toTimeInput }
 import { Dialog, confirmDialog, pickFile, toast } from '../components/ui';
 import { QrCode } from '../components/QrCode';
 import { useInstall } from '../lib/install';
+import { queueStartTime } from '../lib/sync';
+import { ServerCard } from '../components/ServerCard';
+
+const ROLES: { id: DeviceRole; label: string; desc: string }[] = [
+  { id: 'single', label: 'Ein Gerät', desc: 'Scannen = Zielzeit. Ein Handy erledigt alles.' },
+  {
+    id: 'zeit',
+    label: 'Zeitnahme',
+    desc: 'Zwei-Handy-Betrieb: Dieses Handy tippt nur die Zielzeiten. Die Startnummern scannt das zweite Handy.',
+  },
+  {
+    id: 'scan',
+    label: 'QR-Scan',
+    desc: 'Zwei-Handy-Betrieb: Dieses Handy scannt die Karten in der Reihenfolge des Zieleinlaufs. Die Zeiten tippt das zweite Handy.',
+  },
+];
 
 /** "093000" → "09:30:00" während der Eingabe */
 const maskTime = (raw: string) => {
@@ -34,6 +61,23 @@ export function SettingsPage() {
   }, [start]);
 
   const scanCount = firstScans(s.scans).size;
+  const role = roleOf(s);
+  const timeCount = s.times.filter((t) => !t.deleted).length;
+
+  async function changeRole(next: DeviceRole) {
+    if (next === role) return;
+    if (scanCount || timeCount) {
+      const ok = await confirmDialog({
+        title: 'Aufgabe wechseln?',
+        message:
+          'Auf diesem Gerät sind schon Messdaten. Sie bleiben erhalten, aber nach dem Wechsel lädt das Gerät nur noch die Daten der neuen Aufgabe hoch. Vorher hochladen!',
+        confirmLabel: 'Wechseln',
+      });
+      if (!ok) return;
+    }
+    setRole(next);
+    toast(`Aufgabe: ${ROLES.find((r) => r.id === next)!.label}`);
+  }
 
   async function startNow() {
     const now = new Date();
@@ -48,6 +92,7 @@ export function SettingsPage() {
       if (!ok) return;
     }
     setStartTime(now.toISOString());
+    void queueStartTime(now.toISOString());
     toast(`Startzeit ${clockTime(now.toISOString())} Uhr gesetzt.`);
   }
 
@@ -64,6 +109,7 @@ export function SettingsPage() {
       if (!ok) return;
     }
     setStartTime(iso);
+    void queueStartTime(iso);
     toast(`Startzeit ${clockTime(iso)} Uhr gesetzt.`);
   }
 
@@ -76,6 +122,7 @@ export function SettingsPage() {
     });
     if (ok) {
       setStartTime(null);
+      void queueStartTime(null);
       setTime('');
     }
   }
@@ -112,7 +159,7 @@ export function SettingsPage() {
   async function confirmClearScans() {
     const ok = await confirmDialog({
       title: 'Alle Zielzeiten löschen?',
-      message: `${scanCount} Zielzeiten werden gelöscht. Teilnehmer und Startzeit bleiben erhalten. Tipp: vorher ein Backup speichern.`,
+      message: `${scanCount + timeCount} Zielzeiten/Zeitstempel werden gelöscht. Teilnehmer und Startzeit bleiben erhalten. Bereits hochgeladene Zeiten bleiben auf dem Server. Tipp: vorher ein Backup speichern.`,
       confirmLabel: 'Zielzeiten löschen',
       danger: true,
     });
@@ -242,7 +289,8 @@ export function SettingsPage() {
             <div>
               <h2 className="card-title">Daten & Backup</h2>
               <p className="card-desc">
-                {s.participants.length} Teilnehmer · {scanCount} Zielzeiten. Alle Daten bleiben nur auf diesem Gerät.
+                {s.participants.length} Teilnehmer · {scanCount} {role === 'scan' ? 'Scans' : 'Zielzeiten'}
+                {timeCount > 0 && ` · ${timeCount} Zeitstempel`}. Ohne Server-Anmeldung bleiben alle Daten nur auf diesem Gerät.
               </p>
             </div>
             <div className="row">
@@ -267,11 +315,24 @@ export function SettingsPage() {
           </section>
         </div>
 
+        <ServerCard />
+
         {/* Gerät & App */}
         <section className="card card-pad stack">
           <div>
             <h2 className="card-title">Dieses Gerät</h2>
-            <p className="card-desc">Der Name erscheint im Dateinamen des Backups.</p>
+            <p className="card-desc">Aufgabe im Ziel und Name (erscheint im Dateinamen des Backups).</p>
+          </div>
+          <div className="field">
+            <span className="label">Aufgabe im Ziel</span>
+            <div className="seg" role="group" aria-label="Aufgabe im Ziel">
+              {ROLES.map((r) => (
+                <button key={r.id} aria-pressed={role === r.id} onClick={() => changeRole(r.id)}>
+                  {r.label}
+                </button>
+              ))}
+            </div>
+            <span className="hint">{ROLES.find((r) => r.id === role)!.desc}</span>
           </div>
           <label className="field">
             <span className="label">Gerätename</span>
@@ -322,7 +383,7 @@ export function SettingsPage() {
             <p className="card-desc">Zum Beispiel nach einem Probelauf.</p>
           </div>
           <div className="row">
-            <button className="btn btn-danger" onClick={confirmClearScans} disabled={!s.scans.length}>
+            <button className="btn btn-danger" onClick={confirmClearScans} disabled={!s.scans.length && !s.times.length}>
               Zielzeiten löschen
             </button>
             <button className="btn btn-danger" onClick={confirmReset}>

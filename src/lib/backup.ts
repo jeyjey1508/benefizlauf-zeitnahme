@@ -1,4 +1,4 @@
-import type { AppState, Participant, Scan } from './types';
+import type { AppState, Participant, Scan, TimeEntry } from './types';
 import { getState, setState } from './store';
 import { clockTime } from './time';
 
@@ -13,6 +13,8 @@ interface BackupFile {
   settings: AppState['settings'];
   participants: Participant[];
   scans: Scan[];
+  /** Zeitstempel des Zeitnahme-Handys (ab Zwei-Handy-Betrieb) */
+  times?: TimeEntry[];
 }
 
 export function createBackup(): string {
@@ -26,6 +28,7 @@ export function createBackup(): string {
     settings: s.settings,
     participants: s.participants,
     scans: s.scans,
+    times: s.times,
   };
   return JSON.stringify(data, null, 2);
 }
@@ -69,6 +72,13 @@ export function mergeBackup(data: BackupFile): MergeSummary {
     }
   }
 
+  const timesById = new Map(s.times.map((t) => [t.id, t]));
+  for (const t of data.times ?? []) {
+    const local = timesById.get(t.id);
+    if (!local) timesById.set(t.id, t);
+    else if (t.deleted && !local.deleted) timesById.set(t.id, { ...local, deleted: true });
+  }
+
   const localStart = s.settings.startTime;
   const otherStart = data.settings?.startTime ?? null;
   const startConflict =
@@ -81,6 +91,7 @@ export function mergeBackup(data: BackupFile): MergeSummary {
     settings: { ...st.settings, startTime: st.settings.startTime ?? otherStart },
     participants: [...st.participants, ...addParticipants],
     scans: [...byId.values()],
+    times: [...timesById.values()],
   }));
   return { newParticipants: addParticipants.length, newScans, removedScans, startConflict };
 }
@@ -92,6 +103,7 @@ export function replaceWithBackup(data: BackupFile) {
     settings: { ...st.settings, eventName: data.settings.eventName, startTime: data.settings.startTime },
     participants: data.participants,
     scans: data.scans,
+    times: data.times ?? [],
     events: [],
   }));
 }
